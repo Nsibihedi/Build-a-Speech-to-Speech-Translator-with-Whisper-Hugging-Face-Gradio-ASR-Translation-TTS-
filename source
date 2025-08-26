@@ -1,0 +1,79 @@
+import gradio as gr
+import numpy as np
+import librosa
+import os
+import uuid
+from gtts import gTTS
+from transformers import pipeline, MarianTokenizer, MarianMTModel
+
+# ASR pipeline for speech-to-text
+asr_pipeline = pipeline(
+    "automatic-speech-recognition",
+    model="openai/whisper-small"
+)
+
+# Translation model from English to Spanish
+tokenizer = MarianTokenizer.from_pretrained("Helsinki-NLP/opus-mt-en-es")
+model = MarianMTModel.from_pretrained("Helsinki-NLP/opus-mt-en-es")
+
+# Function to process uploaded audio and translate it
+def process_uploaded_audio(file_path):
+    try:
+        if not file_path or not os.path.exists(file_path):
+            return "", "", None, "Error: please upload an audio file."
+
+        # Load the audio file and run it through ASR
+        audio_data, sr = librosa.load(file_path, sr=16000, mono=True)
+        result = asr_pipeline(audio_data.astype(np.float32))
+
+        english_text = (result.get("text") or "").strip()
+
+        if not english_text:
+            return "", "", None, "Error: transcription returned empty text."
+
+        # Translate the English text to Spanish
+        tokens = tokenizer(
+            english_text, return_tensors="pt", padding=True, truncation=True
+        )
+        translated_tokens = model.generate(**tokens, max_new_tokens=512)
+        spanish_text = tokenizer.decode(
+            translated_tokens[0], skip_special_tokens=True
+        ).strip()
+
+        if not spanish_text:
+            return english_text, "", None, "Error: translation returned empty text."
+
+        # Convert the Spanish text to speech
+        output_filename = f"translated_{uuid.uuid4().hex}.mp3"
+        tts = gTTS(text=spanish_text, lang="es")
+        tts.save(output_filename)
+
+        # Return the results
+        return english_text, spanish_text, output_filename, "✅ Translation complete"
+
+    except Exception as e:
+        return "", "", None, f"❌ Error: {str(e)}"
+
+# Gradio interface
+with gr.Blocks(title="Speech to Speech Translator") as app:
+    gr.Markdown("### Speech to Speech Translator")
+    gr.Markdown("Upload an English MP3 or record your own voice.")
+
+    file_input = gr.Audio(type="filepath", label="Upload English MP3 File")
+    translate_button = gr.Button("Translate to Spanish")
+
+    english_textbox = gr.Textbox(label="English Transcription")
+    spanish_textbox = gr.Textbox(label="Spanish Translation")
+
+    audio_output = gr.Audio(label="Spanish Audio", type="filepath", format="mp3")
+    status_output = gr.Textbox(label="Status")
+
+    translate_button.click(
+        fn=process_uploaded_audio,
+        inputs=file_input,
+        outputs=[english_textbox, spanish_textbox, audio_output, status_output],
+    )
+
+# Run the Gradio App
+if __name__ == "__main__":
+    app.launch()
